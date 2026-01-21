@@ -57,7 +57,7 @@
 # Script must be sourced, not executed
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   echo "ERROR: This script is designed to be sourced, not executed."
-  echo "Usage: source $0 <repo_path> <branch> [--verbose] [--pull] [--no-color] [--from-commit=<hash>]"
+  echo "Usage: source $0 <repo_path> <branch> [--verbose] [--pull] [--no-color] [--from-commit=<hash>] [--core-branches=main,dev,sync,master]"
   exit 1
 fi
 
@@ -70,6 +70,8 @@ SIGNED_TARGET=90      # Target signed-commit ratio
 QUALITY_TARGET=80     # Target semantic commit ratio
 DIVERGENCE_TOL=20     # Allowed divergence tolerance
 COLOR_MODE=true       # default; can be overridden with --no-color
+# Default core branches for sync and lineage analysis
+CORE_BRANCHES=("main" "dev" "sync" "master")
 # ================================================================
 
 # ---------------- Separator ----------------
@@ -139,6 +141,9 @@ for arg in "$@"; do
     --pull)    PULL_FLAG=true ;;
     --no-color) COLOR_MODE=false ;;
     --from-commit=*) FROM_COMMIT=${arg#*=} ;;
+    --core-branches=*)
+      IFS=',' read -ra CORE_BRANCHES <<< "${arg#*=}"
+      ;;
     *) printf "Unknown flag: %s\n" "$arg" ;;
   esac
 done
@@ -159,7 +164,7 @@ SEP=$'\x1f'   # ASCII Unit Separator, very unlikely in names/subjects
 
 # ---------------- Validation ----------------
 if [[ -z "$REPO_PATH" || -z "$BRANCH" ]]; then
-  echo "Usage: source $0 <repo_path> <branch> [--verbose] [--pull] [--no-color] [--from-commit=<hash>]"
+  echo "Usage: source $0 <repo_path> <branch> [--verbose] [--pull] [--no-color] [--from-commit=<hash>] [--core-branches=main,dev,sync,master]"
   return 1
 fi
 
@@ -248,28 +253,23 @@ sync_core_branches() {
   echo
   # Only reached if --pull was used
   echo "${CYAN}MUTATION STEP${RESET} (per-branch synchronization):"
-  echo "  ├─ Syncing core branches (main, dev, sync, master)"
+  echo "  ├─ Syncing core branches (${CORE_BRANCHES[*]})"
 
-  local branches=(
-      "main"
-      "dev"
-      "sync"
-      "master"
-
-  )
+  # Use the global CORE_BRANCHES array
+  local branches=("${CORE_BRANCHES[@]}")
 
   # Append feature branch only if NOT already in core set
-  case "$BRANCH" in
-    "main" | \
-    "dev" | \
-    "sync" | \
-    "master" )
-        # core branch → skip append
-        ;;
-    *)
-        branches+=("$BRANCH")
-        ;;
-  esac
+  local is_core=false
+  for core_b in "${CORE_BRANCHES[@]}"; do
+    if [[ "$BRANCH" == "$core_b" ]]; then
+      is_core=true
+      break
+    fi
+  done
+
+  if ! $is_core; then
+    branches+=("$BRANCH")
+  fi
 
   # Stash once before syncing all core branches
   if [[ -n "$(git status --porcelain)" ]]; then
@@ -850,11 +850,12 @@ resolve_branch_ref() {
 }
 
 echo
-print_section "Branch Lineage Comparison (main dev int sync [+ feature]) — Topologically ordered"
+print_section "Branch Lineage Comparison (${CORE_BRANCHES[*]} [+ feature]) — Topologically ordered"
 echo
 current_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
 
-for b in main dev; do
+# Ensure core branches exist locally if they exist remotely
+for b in "${CORE_BRANCHES[@]}"; do
   if ! git show-ref --verify --quiet "refs/heads/$b" &&
      git show-ref --verify --quiet "refs/remotes/origin/$b"; then
     git switch -c "$b" --track "origin/$b" >/dev/null 2>&1 || true
@@ -864,14 +865,14 @@ done
 
 [[ -n "$current_branch" ]] && git switch "$current_branch" >/dev/null 2>&1 || true
 
-# Determine whether BRANCH is already part of the fixed column set
+# Determine whether BRANCH is already part of the core set
 is_core_branch=false
-case "$BRANCH" in
-  "main" | "dev" | \
-  "sync" | "int")
+for core_b in "${CORE_BRANCHES[@]}"; do
+  if [[ "$BRANCH" == "$core_b" ]]; then
     is_core_branch=true
-    ;;
-esac
+    break
+  fi
+done
 
 feature_label=""
 if ! $is_core_branch; then
@@ -894,10 +895,10 @@ add_or_placeholder() {
 col_labels=()
 col_branches=()
 
-add_or_placeholder "main" "main"
-add_or_placeholder "dev" "dev"
-add_or_placeholder "sync" "sync"
-add_or_placeholder "int" "int"
+# Add core branches dynamically
+for core_b in "${CORE_BRANCHES[@]}"; do
+  add_or_placeholder "$core_b" "$core_b"
+done
 
 branch_exists() {
   git show-ref --verify --quiet "refs/heads/$1" || \
